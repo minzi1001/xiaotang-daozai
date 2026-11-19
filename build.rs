@@ -10,6 +10,7 @@ fn find_rc() -> Option<PathBuf> {
     let roots = [
         r"C:\Program Files (x86)\Windows Kits\10\bin",
         r"C:\Program Files\Windows Kits\10\bin",
+        r"D:\Windows Kits\10\bin",
     ];
     let mut found: Vec<PathBuf> = Vec::new();
     for root in roots {
