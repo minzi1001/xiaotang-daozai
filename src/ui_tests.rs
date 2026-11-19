@@ -2336,6 +2336,42 @@ fn music_lyrics_respect_the_switch_and_do_not_show_stale_or_unsynced_lines() {
 }
 
 #[test]
+fn panel_resize_tracks_motion_at_multiple_refresh_rates_and_returns_to_low_frequency(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for hz in [60,120,144,240] {
+        let mut h=H::new();h.app.settings.pet=false;
+        let frame=|h:&mut H,seconds:f64,cursor:Option<Pos2>,playing:bool|{
+            h.t+=seconds;
+            let env=Env{t:h.t,cursor,media:crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),duration:120.0,playing,..Default::default()},..Default::default()};
+            let mut timing=None;
+            let _=h.ctx.run(egui::RawInput{time:Some(h.t),screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(crate::app::CANVAS_W,WIN_H))),..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let out=h.app.frame(ui,Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H)),&env);
+                    timing=Some((out.resizing,out.repaint_after));
+                });
+            });
+            timing.unwrap()
+        };
+        for _ in 0..120 {frame(&mut h,1.0/60.0,None,false);}
+        assert_eq!(frame(&mut h,1.0,None,false),(false,std::time::Duration::from_secs(1)));
+        let inside=Some(Pos2::new(WIN_W/2.0,12.0));
+        assert!(frame(&mut h,1.0,inside,false).0,"{hz}: 静止唤醒首帧已展开且需要高频");
+        assert!(h.app.progress()>0.0 && h.app.progress()<0.1,"不能把空闲的一秒算进新动画");
+        let mut moving=0;
+        for _ in 0..hz {if frame(&mut h,1.0/hz as f64,inside,false).0 {moving+=1;}}
+        assert!(moving>hz/5,"鼠标不再产生事件时，形变仍需持续高频");
+        assert!((h.app.progress()-1.0).abs()<0.02);
+        for _ in 0..hz {frame(&mut h,1.0/hz as f64,inside,false);}
+        assert_eq!(frame(&mut h,1.0/hz as f64,inside,true),(false,std::time::Duration::from_secs_f64(1.0/30.0)),"播放动效仍为 30 帧");
+        let mut closing=false;
+        for _ in 0..hz {closing|=frame(&mut h,1.0/hz as f64,None,false).0;}
+        assert!(closing,"{hz}: 收起同样需要高频");
+        for _ in 0..hz {frame(&mut h,1.0/hz as f64,None,false);}
+        assert_eq!(frame(&mut h,1.0,None,false),(false,std::time::Duration::from_secs(1)));
+    }
+}
+
+#[test]
 fn hover_expands_with_overshoot_and_leave_collapses() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();

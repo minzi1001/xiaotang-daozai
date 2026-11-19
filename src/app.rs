@@ -425,6 +425,8 @@ pub struct FrameOut {
     pub expanded: bool,
     pub editing: bool,
     pub animating: bool,
+    /// 展开、收起的宽高弹簧尚未稳定；外壳只在这段时间使用屏幕刷新率。
+    pub resizing: bool,
     pub repaint_after: std::time::Duration,
     pub cmds: Vec<Cmd>,
 }
@@ -2115,7 +2117,7 @@ impl App {
                 self.island_rect(win,PW+20.0,height).union(panel.expand(20.0))
             } else {
                 let (bw,bh)=self.base_size();
-                self.island_rect(win,bw+14.0,bh+FLARE+16.0).union(panel.expand(12.0))
+                self.island_rect(win,bw*1.13+14.0,bh*1.075+FLARE+16.0).union(panel.expand(12.0))
             };
             if dock==model::Dock::Left {Rect::from_min_max(Pos2::new(win.left(),r.top()),r.max)} else {Rect::from_min_max(r.min,Pos2::new(win.right(),r.bottom()))}
         } else if p > 0.02 || self.open {
@@ -2123,7 +2125,7 @@ impl App {
             Rect::from_center_size(Pos2::new(cx, top + height/2.0), Vec2::new(PW + FLARE * 2.0 + 56.0, height))
         } else {
             let (bw, bh) = self.base_size();
-            Rect::from_center_size(Pos2::new(cx, top + (bh + 12.0) / 2.0), Vec2::new(bw + 24.0, bh + 12.0)).union(panel.expand(12.0))
+            Rect::from_center_size(Pos2::new(cx, top + (bh * 1.13 + 12.0) / 2.0), Vec2::new(bw * 1.075 + 24.0, bh * 1.13 + 12.0))
         };
         // 拿起放大、甩动拉伸以及加深的投影都要留在窗口区域内，否则两端会被系统裁掉。
         if self.drag_lift.pos.abs()>0.005 || self.drag_stretch.pos.abs()>0.001 {region=region.union(panel.expand2(Vec2::new(18.0,22.0)));}
@@ -2188,7 +2190,8 @@ impl App {
             || self.media.playing && (self.open && self.page==0 || !self.open && !minimal_pill && self.notice.is_none() && self.media.is_music())
             || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some());
         let animating=transitioning || ambient || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
+        let resizing=(self.open || p>0.002) && (!self.w.settled(PW) || !self.h.settled(self.expanded_height()));
+        // 默认交互 60 帧（宽高形变由外壳按屏幕刷新率覆盖）；媒体 30、表情 20、睡眠 10、静态 1 帧。
         let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
         cmds.append(&mut self.pending);
         FrameOut {
@@ -2200,6 +2203,7 @@ impl App {
             expanded: self.open,
             editing: self.is_editing(),
             animating,
+            resizing,
             repaint_after,
             cmds,
         }
@@ -2708,6 +2712,7 @@ impl App {
     /// 悬停立即弹簧展开，离开延迟后临界阻尼收起；全程可打断。
     fn morph(&mut self, want: bool, t: f64, dt: f32) {
         let (bw, bh) = self.base_size();
+        let was_open=self.open;
         if self.position_drag.is_some() {
             // 拿起后面板快速收成常驻形态；放大效果由 `drag_scale` 叠加在外形上。
             self.open=false;
@@ -2755,6 +2760,8 @@ impl App {
             }
         }
         if self.open {self.h.target=self.expanded_height();}
+        // 刚从低频静止态唤醒时，不能把之前的空闲时间算进新开始的动画。
+        let dt=if was_open!=self.open {dt.min(1.0/60.0)}else{dt};
         let (prev_w,prev_h)=(self.w.pos,self.h.pos);
         self.w.step(dt);
         self.h.step(dt);

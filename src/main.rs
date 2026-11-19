@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 
 mod diagnostics;
 mod graphics;
+#[cfg(windows)]
+mod frame_pacing;
 
 struct Shell {
     app: App,
     t0: Instant,
     #[cfg(windows)]
-    frame_at: Instant,
+    frame_pacer: frame_pacing::FramePacer,
     /// 兼容渲染上一次请求读回画面的时刻（无输入的持续动画按约 30 帧/秒读回）。
     #[cfg(windows)]
     readback_at: Option<Instant>,
@@ -179,7 +181,7 @@ impl Shell {
             app,
             t0: Instant::now(),
             #[cfg(windows)]
-            frame_at: Instant::now(),
+            frame_pacer: frame_pacing::FramePacer::new(),
             #[cfg(windows)]
             readback_at: None,
             media,
@@ -371,12 +373,7 @@ impl eframe::App for Shell {
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
         #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
         #[cfg(windows)]
-        {
-            // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
-            let delay=Duration::from_secs_f64(1.0/60.0).saturating_sub(self.frame_at.elapsed());
-            if !delay.is_zero(){std::thread::sleep(delay);}
-            self.frame_at=Instant::now();
-        }
+        self.frame_pacer.begin();
         #[cfg(windows)]
         self.poll_tray();
         #[cfg(windows)]
@@ -408,6 +405,9 @@ impl eframe::App for Shell {
             if display.is_some_and(|d|self.native.as_ref().is_some_and(|w|w.place_on_display(self.placement_scale,daozai::display_layout::placement_bounds(d,self.app.settings.avoids_top_bar()),offset,self.app.settings.dock,shift))) {
                 if !self.placed {diagnostics::startup("目标屏幕物理坐标定位完成，已请求显示");}
                 self.placed=true;
+                if !offset_only {
+                    if let Some(native)=&self.native {self.frame_pacer.set_refresh_rate(native.refresh_rate());}
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             } else if self.t0.elapsed()>=Duration::from_secs(2) {
                 // Do not leave a hidden startup window forever when monitor discovery fails.
@@ -596,6 +596,8 @@ impl eframe::App for Shell {
                 out = Some(self.app.frame(ui, win, &env));
             });
         let Some(out) = out else { return };
+        #[cfg(windows)]
+        self.frame_pacer.set_resizing(out.resizing && !self.hidden);
 
         #[cfg(windows)]
         {
@@ -627,11 +629,11 @@ impl eframe::App for Shell {
                     i.events.iter().any(|e|!matches!(e,egui::Event::Screenshot{..})),
                 ));
                 let changed=shot.as_ref().is_some_and(|image|native.present_frame(image.size,image.as_raw()));
-                if shot.is_none() || changed || other_input {
-                    // 拖动、悬停等有输入时满帧跟手；歌词滚动这类自己在动的画面约 30 帧/秒读回，
+                if shot.is_none() || changed || other_input || out.resizing {
+                    // 宽高形变和用户输入保持满帧；歌词等持续动效仍约 30 帧/秒读回，
                     // 未到间隔就预约一次重绘，到时补上读回，动画停下时的最后一帧不会漏掉。
                     let now=Instant::now();
-                    match daozai::layered::readback_delay(self.readback_at,now,other_input) {
+                    match daozai::layered::readback_delay(self.readback_at,now,other_input || out.resizing) {
                         None=>{self.readback_at=Some(now);ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));}
                         Some(wait)=>ctx.request_repaint_after(wait),
                     }
@@ -789,7 +791,7 @@ impl eframe::App for Shell {
         #[cfg(not(windows))] let autostart = false;
         self.app.settings_ui(ctx, autostart);
         self.app.mail_reader_ui(ctx);
-        #[cfg(windows)] let repaint_after=if self.hidden{Duration::from_secs(1)}else{out.repaint_after};
+        #[cfg(windows)] let repaint_after=if self.hidden{Duration::from_secs(1)}else{self.frame_pacer.repaint_after(out.repaint_after)};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
         schedule_repaint(ctx,repaint_after);
         // 只记慢帧：卡顿反馈时能直接看出是渲染慢还是输入被吞（页面/展开状态一并记下）。

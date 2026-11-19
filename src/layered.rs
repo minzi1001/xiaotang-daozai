@@ -32,7 +32,7 @@ pub fn image_hash(size: [usize; 2], rgba: &[u8]) -> u64 {
 pub const AMBIENT_READBACK: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// 这一帧要不要请求下一次读回：`None` 立即请求；`Some(d)` 先等 d 再重绘、到时再请求（保证最后一帧不会漏掉）。
-/// 拖动、悬停、点击等有输入的帧保持满帧，跟手不打折扣。
+/// 宽高形变或有输入的帧保持满帧，鼠标停住后展开也不能降成 30 帧。
 pub fn readback_delay(last: Option<std::time::Instant>, now: std::time::Instant, interactive: bool) -> Option<std::time::Duration> {
     if interactive { return None; }
     let elapsed = now.saturating_duration_since(last?);
@@ -307,6 +307,21 @@ mod tests {
             if readback_delay(last, t, false).is_none() { last = Some(t); count += 1; }
         }
         assert!((28..=31).contains(&count), "约 30 次/秒，实际 {count}");
+    }
+
+    #[test]
+    fn resizing_readback_keeps_up_with_high_refresh_monitors_without_pointer_events(){
+        use std::time::{Duration,Instant};
+        let start=Instant::now();
+        for hz in [60,120,144,240] {
+            let mut last=None;
+            for frame in 0..hz {
+                let at=start+Duration::from_secs_f64(frame as f64/hz as f64);
+                assert_eq!(readback_delay(last,at,true),None,"{hz} Hz 的形变每帧都应读回");
+                last=Some(at);
+            }
+            assert!(readback_delay(last,last.unwrap(),false).is_some(),"形变结束后恢复持续动效的读回间隔");
+        }
     }
 
     #[test]

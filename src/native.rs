@@ -498,6 +498,21 @@ impl Window {
     pub fn blur_active(&self)->bool {self.blur}
     pub fn opaque_surface(&self)->bool {self.opaque_surface}
 
+    /// 在定位后读取实际所在屏幕的当前模式；由外壳低频刷新，避免逐帧枚举。
+    pub fn refresh_rate(&self)->u32 {
+        use windows::Win32::Graphics::Gdi::{MonitorFromWindow,GetMonitorInfoW,EnumDisplaySettingsW,MONITOR_DEFAULTTONEAREST,MONITORINFOEXW,DEVMODEW,ENUM_CURRENT_SETTINGS};
+        unsafe {
+            let monitor=MonitorFromWindow(self.hwnd,MONITOR_DEFAULTTONEAREST);
+            let mut info=MONITORINFOEXW::default();
+            info.monitorInfo.cbSize=std::mem::size_of::<MONITORINFOEXW>() as u32;
+            let mut mode=DEVMODEW{dmSize:std::mem::size_of::<DEVMODEW>() as u16,..Default::default()};
+            if GetMonitorInfoW(monitor,&mut info.monitorInfo).as_bool()
+                && EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()),ENUM_CURRENT_SETTINGS,&mut mode).as_bool() {
+                mode.dmDisplayFrequency
+            } else {0}
+        }
+    }
+
     /// 是否需要每帧读回画面交给分层窗口（兼容后端，且分层窗口仍可用）。
     pub fn wants_frames(&self)->bool {self.opaque_surface && !matches!(self.layering,Layering::Unavailable)}
 
