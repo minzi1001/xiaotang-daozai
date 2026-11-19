@@ -25,7 +25,9 @@ impl FramePacer {
 
     pub fn set_refresh_rate(&mut self,hz:u32){self.refresh=refresh_interval(hz);}
 
-    pub fn begin(&mut self){
+    pub fn begin(&mut self,prestarted:Option<Instant>){
+        // 兼容渲染已在取输入前等待并读回截图，沿用起点，不能在这里再次限帧。
+        if let Some(start)=prestarted {self.at=start;return;}
         // 输入和 egui 控件可请求立即重绘，仍需限速；不用驱动 vsync，避开 Intel 忙等待。
         let interval=if self.resizing{self.refresh}else{refresh_interval(60)};
         let delay=interval.saturating_sub(self.at.elapsed());
@@ -44,8 +46,12 @@ impl FramePacer {
         }
     }
 
+    pub fn deadline(&self,background:Duration)->Instant {
+        self.at+if self.resizing {self.refresh}else{background}
+    }
+
     pub fn repaint_after(&self,background:Duration)->Duration {
-        if self.resizing {self.refresh.saturating_sub(self.at.elapsed())} else {background}
+        if self.resizing {self.deadline(background).saturating_duration_since(Instant::now())} else {background}
     }
 }
 
@@ -56,6 +62,19 @@ impl Drop for FramePacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_capture_reuses_frame_start_and_the_same_resize_deadline(){
+        let mut pacer=FramePacer::new();pacer.set_refresh_rate(144);pacer.resizing=true;
+        let start=Instant::now()-Duration::from_millis(2);
+        pacer.begin(Some(start));
+        assert_eq!(pacer.at,start,"截图已限帧，应用不能重新等待或重置起点");
+        assert_eq!(pacer.deadline(Duration::from_secs_f64(1.0/60.0)),start+refresh_interval(144));
+        pacer.resizing=false;
+        let page_interval=Duration::from_secs_f64(1.0/60.0);
+        assert_eq!(pacer.deadline(page_interval),start+page_interval,"仅翻页时保留新版 60 帧调度");
+        assert_eq!(pacer.repaint_after(Duration::from_secs(1)),Duration::from_secs(1));
+    }
 
     #[test]
     fn resize_uses_monitor_rate_and_subtracts_frame_work(){
