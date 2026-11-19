@@ -82,18 +82,13 @@ pub(crate) const PAGE_NAMES: [&str; 9] = ["音乐", "专注", "健康", "置物�
 pub(crate) const PAGE_SETTINGS_TABS: [usize; 9] = [1,2,3,5,4,7,11,8,12];
 
 // ---------- 动效参数 ----------
-/// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
-const HOVER_INTENT: f64 = 0.20;
-const MINIMAL_HOVER_INTENT: f64 = 0.40;
 /// 移开后等待多久开始收起；这段时间内回来不会收。
 const LEAVE_DELAY: f64 = 0.12;
-const SWELL: (f32, f32) = (1.075, 1.13);
 // 展开：欠阻尼，末段约 5% 过冲后回落；高度略软于宽度，像「垂落」下来。
 const OPEN_W: (f32, f32) = (330.0, 0.70);
 const OPEN_H: (f32, f32) = (290.0, 0.74);
 // 收起：临界阻尼，约 0.18 s 干净收回，无回弹。
 const CLOSE: (f32, f32) = (620.0, 1.0);
-const SWELL_K: (f32, f32) = (420.0, 0.8);
 const PAGE_SLIDE: f32 = 46.0;
 
 pub struct Options {
@@ -703,7 +698,6 @@ pub struct App {
     pub(crate) w: Spring,
     pub(crate) h: Spring,
     pub(crate) open: bool,
-    hover_since: Option<f64>,
     leave_since: Option<f64>,
     /// 前台切换导致的强制收起：光标离开前不再自动展开。
     pub hover_lock: bool,
@@ -909,7 +903,6 @@ impl App {
             w: Spring::new(bw, CLOSE.0, CLOSE.1),
             h: Spring::new(bh, CLOSE.0, CLOSE.1),
             open: false,
-            hover_since: None,
             leave_since: None,
             hover_lock: false,
             reveal: 0.0,
@@ -1588,7 +1581,7 @@ impl App {
     /// 展开、点击、拖拽时保持当前位置，避免面板内容和位移一起跳。
     pub fn oled_shift_idle(&self,ctx:&egui::Context) -> bool {
         crate::oled_shift::should_move(self.open, self.position_drag.is_some() || self.drag_glide.is_some(), self.is_editing())
-            && self.hover_since.is_none() && !self.drag_hot
+            && !self.drag_hot
             && self.w.settled(PW) && self.h.settled(self.expanded_height())
             && self.drag_lift.settled(1.0) && self.drag_stretch.settled(1.0)
             && ctx.input(|i|!i.pointer.any_down() && !i.pointer.any_pressed() && i.raw.hovered_files.is_empty())
@@ -1800,7 +1793,6 @@ impl App {
         if browser_minimal && !self.browser_minimal_active {
             self.open=false;
             self.hover_lock=true;
-            self.hover_since=None;
             self.leave_since=None;
             self.forced_open_until=0.0;
         }
@@ -1951,7 +1943,7 @@ impl App {
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")));
         let want = (inside && !self.hover_lock && (self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || volume_dragging || (self.is_editing() && self.open);
-        self.morph(want, inside, env.t, dt);
+        self.morph(want, env.t, dt);
         self.update_pet(env, cx);
 
         // ---------- 绘制 ----------
@@ -2123,7 +2115,7 @@ impl App {
                 self.island_rect(win,PW+20.0,height).union(panel.expand(20.0))
             } else {
                 let (bw,bh)=self.base_size();
-                self.island_rect(win,bw*SWELL.1+14.0,bh*SWELL.0+FLARE+16.0).union(panel.expand(12.0))
+                self.island_rect(win,bw+14.0,bh+FLARE+16.0).union(panel.expand(12.0))
             };
             if dock==model::Dock::Left {Rect::from_min_max(Pos2::new(win.left(),r.top()),r.max)} else {Rect::from_min_max(r.min,Pos2::new(win.right(),r.bottom()))}
         } else if p > 0.02 || self.open {
@@ -2131,7 +2123,7 @@ impl App {
             Rect::from_center_size(Pos2::new(cx, top + height/2.0), Vec2::new(PW + FLARE * 2.0 + 56.0, height))
         } else {
             let (bw, bh) = self.base_size();
-            Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
+            Rect::from_center_size(Pos2::new(cx, top + (bh + 12.0) / 2.0), Vec2::new(bw + 24.0, bh + 12.0)).union(panel.expand(12.0))
         };
         // 拿起放大、甩动拉伸以及加深的投影都要留在窗口区域内，否则两端会被系统裁掉。
         if self.drag_lift.pos.abs()>0.005 || self.drag_stretch.pos.abs()>0.001 {region=region.union(panel.expand2(Vec2::new(18.0,22.0)));}
@@ -2179,7 +2171,6 @@ impl App {
             || !self.h.settled(self.expanded_height())
             || self.page_e() < 0.7
             || self.dots.iter().any(|d| !d.settled(16.0))
-            || self.hover_since.is_some() && !self.open
             || self.leave_since.is_some()
             || (self.drag_a > 0.001 && self.drag_a < 0.999)
             || self.drag_hot
@@ -2714,14 +2705,13 @@ impl App {
         self.drag_lift.vel=self.drag_lift.vel.max(4.0);
     }
 
-    /// 悬停状态机：意图缓冲 → 弹簧展开 → 离开延迟 → 临界阻尼收起；全程可打断。
-    fn morph(&mut self, want: bool, inside: bool, t: f64, dt: f32) {
+    /// 悬停立即弹簧展开，离开延迟后临界阻尼收起；全程可打断。
+    fn morph(&mut self, want: bool, t: f64, dt: f32) {
         let (bw, bh) = self.base_size();
         if self.position_drag.is_some() {
             // 拿起后面板快速收成常驻形态；放大效果由 `drag_scale` 叠加在外形上。
             self.open=false;
             self.hover_lock=true;
-            self.hover_since=None;
             self.leave_since=None;
             self.forced_open_until=0.0;
             self.music_volume_open=false;
@@ -2731,29 +2721,19 @@ impl App {
             self.h.target=bh;
         } else if want {
             self.leave_since = None;
-            let since = *self.hover_since.get_or_insert(t);
-            let intent=if self.effective_minimal() {MINIMAL_HOVER_INTENT}else{HOVER_INTENT};
-            if !self.open && (self.drag_hot || t - since >= intent) {
+            if !self.open {
                 self.open = true;
                 self.w.tune(OPEN_W.0, OPEN_W.1);
                 self.h.tune(OPEN_H.0, OPEN_H.1);
                 self.w.target = PW;
                 self.h.target = self.expanded_height();
                 if self.drag_hot {
-                    // 拖入不等缓冲，直接给一点初速度，30 ms 内就能看到形变
+                    // 文件拖入额外给一点初速度，30 ms 内就能看到形变。
                     self.w.vel = self.w.vel.max(600.0);
                     self.h.vel = self.h.vel.max(260.0);
                 }
-            } else if !self.open {
-                self.w.tune(SWELL_K.0, SWELL_K.1);
-                self.h.tune(SWELL_K.0, SWELL_K.1);
-                // 悬停时轻微胀大：厚度方向胀得多一点（侧边停靠时厚度是宽度）。
-                let (sw,sh)=if self.side(){(SWELL.1,SWELL.0)}else{SWELL};
-                self.w.target = bw * sw;
-                self.h.target = bh * sh;
             }
         } else {
-            self.hover_since = None;
             if self.open {
                 let since = *self.leave_since.get_or_insert(t);
                 if t - since >= LEAVE_DELAY {
@@ -2774,7 +2754,6 @@ impl App {
                 self.h.target = bh;
             }
         }
-        let _ = inside;
         if self.open {self.h.target=self.expanded_height();}
         let (prev_w,prev_h)=(self.w.pos,self.h.pos);
         self.w.step(dt);
