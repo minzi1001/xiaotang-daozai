@@ -701,6 +701,7 @@ pub struct App {
     pub(crate) h: Spring,
     pub(crate) open: bool,
     leave_since: Option<f64>,
+    resident_press: bool,
     /// 前台切换导致的强制收起：光标离开前不再自动展开。
     pub hover_lock: bool,
     pub(crate) reveal: f32,
@@ -906,6 +907,7 @@ impl App {
             h: Spring::new(bh, CLOSE.0, CLOSE.1),
             open: false,
             leave_since: None,
+            resident_press: false,
             hover_lock: false,
             reveal: 0.0,
             position_drag: None,
@@ -1874,6 +1876,11 @@ impl App {
 
         // ---------- 输入：悬停 ----------
         let p_prev = self.progress();
+        if ctx.input(|i|i.pointer.primary_pressed()) {
+            self.resident_press=p_prev<if side {0.3}else{0.22};
+        } else if !ctx.input(|i|i.pointer.primary_down() || i.pointer.primary_released()) {
+            self.resident_press=false;
+        }
         let hit = if side {self.side_hit_rect(win,p_prev)} else {self.hit_rect(cx, top, p_prev)};
         let previous_menu=self.shelf_menu_rect.take();
         let inside = env.cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
@@ -2908,8 +2915,10 @@ impl App {
                 if base.hit(x-14.0,3.0,28.0,25.0,"bell-mail").clicked(){self.show_page(5);}
             }
         }
-        if compact_alpha>0.004 {
-            let c=base.faded(compact_alpha);let c=if compact_alpha<0.8{c.ghost()}else{c};
+        if compact_alpha>0.004 || self.resident_press && !self.side() {
+            // 淡出期间保持入口坐标，已按下的点击可在展开后正常松开。
+            let c=base.scaled(local_cx,15.0,fit/lerp(fit,1.0,p)).faded(compact_alpha);
+            let c=if compact_alpha<0.8 && !self.resident_press {c.ghost()}else{c};
             self.draw_quota_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
         }
@@ -2924,10 +2933,13 @@ impl App {
         if !self.side() {self.shared_header(base,cx,p,reveal,env);return;}
         let bar_alpha=1.0-smoothstep(0.0,0.3,p);
         let minimal=self.effective_minimal()&&self.t>=self.notification_bell_until;
-        if bar_alpha>0.004 && !minimal {
-            let c=base.shifted(panel.min.x-base.origin.x,panel.min.y-base.origin.y).faded(bar_alpha);
-            let c=if bar_alpha<0.8 {c.ghost()} else {c};
-            self.side_bar(&c,panel.width(),panel.height(),env);
+        if (bar_alpha>0.004 || self.resident_press) && !minimal {
+            // 常驻入口淡出时留在原处，避免立即展开把按下/松开之间的按钮移走。
+            let width=self.base_size().0;
+            let x=if self.dock()==model::Dock::Right {panel.right()-width}else{panel.left()};
+            let c=base.shifted(x-base.origin.x,panel.min.y-base.origin.y).faded(bar_alpha);
+            let c=if bar_alpha<0.8 && !self.resident_press {c.ghost()}else{c};
+            self.side_bar(&c,width,panel.height(),env);
         }
         if reveal>0.004 {self.shared_header(&base.faded(reveal),base.origin.x+PW/2.0,1.0,reveal,env);}
     }

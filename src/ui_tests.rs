@@ -8373,6 +8373,25 @@ fn weather_chip_sits_after_the_clock_on_the_resident_bar(){
 }
 
 #[test]
+fn resident_click_survives_immediate_expansion_until_release(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.app.settings.pet=false;
+    h.app.weather.snapshot=Some(crate::weather::Snapshot{place:"杭州".into(),temp:19.0,..Default::default()});
+    for _ in 0..60 {h.frame(vec![]);}
+    let point=h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()=="19°"=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap();
+    h.cursor=Some(point);h.frame(vec![egui::Event::PointerMoved(point)]);
+    assert!(h.app.open,"点击常驻入口也应立即开始展开");
+    h.frame(vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
+    for _ in 0..15 {h.frame(vec![]);}
+    assert!(h.app.progress()>0.5,"松开前常驻入口已完全淡出");
+    h.frame(vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
+    assert_eq!(h.app.page(),8,"淡出不能取消已经按下的入口");
+    h.hover(H::local(250.0,65.0),1.0);
+    h.click(H::local(100.0,75.0));
+    assert!(h.app.weather.solar_open,"展开后的点击应交给面板，常驻入口不能继续截获");
+}
+
+#[test]
 fn weather_chip_hides_without_data_or_when_the_page_is_hidden(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.app.settings.pet=false;
