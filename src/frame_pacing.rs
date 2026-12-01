@@ -16,18 +16,21 @@ pub struct FramePacer {
     refresh:Duration,
     resizing:bool,
     high_resolution:bool,
+    after_capture:bool,
 }
 
 impl FramePacer {
     pub fn new()->Self {
-        Self{at:Instant::now(),refresh:refresh_interval(0),resizing:false,high_resolution:false}
+        Self{at:Instant::now(),refresh:refresh_interval(0),resizing:false,high_resolution:false,after_capture:false}
     }
 
     pub fn set_refresh_rate(&mut self,hz:u32){self.refresh=refresh_interval(hz);}
 
     pub fn begin(&mut self,prestarted:Option<Instant>){
         // 兼容渲染已在取输入前等待并读回截图，沿用起点，不能在这里再次限帧。
-        if let Some(start)=prestarted {self.at=start;return;}
+        if let Some(start)=prestarted {self.at=start;self.after_capture=true;return;}
+        // 沿用 0.6.72 的交付帧策略：截图回调后的这一帧不再额外睡一次。
+        if std::mem::replace(&mut self.after_capture,false) {self.at=Instant::now();return;}
         // 输入和 egui 控件可请求立即重绘，仍需限速；不用驱动 vsync，避开 Intel 忙等待。
         let interval=if self.resizing{self.refresh}else{refresh_interval(60)};
         let delay=interval.saturating_sub(self.at.elapsed());
@@ -74,6 +77,11 @@ mod tests {
         let page_interval=Duration::from_secs_f64(1.0/60.0);
         assert_eq!(pacer.deadline(page_interval),start+page_interval,"仅翻页时保留新版 60 帧调度");
         assert_eq!(pacer.repaint_after(Duration::from_secs(1)),Duration::from_secs(1));
+        assert!(pacer.after_capture);
+        let delivery_start=Instant::now();
+        pacer.begin(None);
+        assert!(!pacer.after_capture,"截图交付帧只能免等待一次");
+        assert!(pacer.at>=delivery_start,"交付帧更新起点，避免沿用旧截图的过期时间");
     }
 
     #[test]
